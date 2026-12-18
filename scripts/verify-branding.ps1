@@ -38,7 +38,7 @@ try {
   $root = Get-CurlText -Url "$base/" -SaveCookies
   Check ($root.Code -eq 200) "root page HTTP 200 (got $($root.Code))"
   Check ($root.Text -match '<title>\s*ДокСорт\s*</title>') 'HTML title is ДокСорт'
-  Check ($root.Text -notmatch 'Paperless') 'HTML contains no Paperless strings'
+  Check ($root.Text -cnotmatch 'Paperless') 'HTML contains no Paperless brand strings'
   Check ($root.Text -match 'id="docsort-tour-host"' -and $root.Text -match 'docsort-tour-button') 'replay-tour button markup is present'
 
   # 2. Browser session is authenticated automatically; ui settings expose brand
@@ -74,6 +74,14 @@ try {
   Check ($css -match 'DocSort brand overrides') 'brand CSS overrides present'
   Check ($css -match 'brand-copy \.byline') 'byline hidden by CSS'
   Check ($css -match 'accounts/logout') 'logout hidden by CSS'
+
+  # 4b. Document-type badges and legacy UI cleanup shipped in the frontend
+  $index = $root.Text
+  Check ($index -match 'docsort-type-badge--pending' -and $index -match 'kindOf' -and $index -match 'schedulePoll') 'type-badge runtime snippet injected into root HTML'
+  Check ($index -match 'fields=id,document_type' -and $index -match 'PAPERLESS_') 'runtime snippet polls untyped documents and sanitizes legacy tooltips'
+  Check ($css -match '\.docsort-type-badge--dogovor' -and $css -match '\.docsort-type-badge--schet' -and $css -match '\.docsort-type-badge--otchet' -and $css -match '\.docsort-type-badge--pending') 'type-badge styles for all three types and pending state in compiled CSS'
+  Check ($css -match '#update-checking' -and $css -match '\.btn-whats-new' -and $css -match 'welcome-widget' -and $css -match 'sidebar-item-setting-documentation') 'legacy update/welcome/community/documentation blocks hidden by CSS'
+  Check ($js -match 'Шаблоны OCR не добавлены' -and $js -match 'Загрузить файлы' -and $js -match 'Задано извне' -and $js -match 'Шаблоны OCR') 'ru-RU leftovers translated (OCR templates, upload files, set externally)'
 
   # 5. Regular login page is disabled
   $loginCode = [int](curl.exe -s -o NUL -w "%{http_code}" "$base/accounts/login/")

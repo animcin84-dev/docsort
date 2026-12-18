@@ -13,3 +13,7 @@ repos/
 
 # Generated test fixtures
 test-data/
+
+# Python bytecode
+__pycache__/
+*.pyc
