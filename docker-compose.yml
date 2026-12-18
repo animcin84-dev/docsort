@@ -1,0 +1,160 @@
+name: docsort
+
+# ДокСорт: приём PDF, OCR и классификация по трём типам документов.
+# Приложение собрано как тонкий брендированный слой поверх официального образа
+# движка документов; классификатор — поверх официального AI-образа.
+# Секреты хранятся только в .env (см. .env.example).
+
+services:
+  broker:
+    image: docker.io/valkey/valkey:9-alpine
+    restart: unless-stopped
+    volumes:
+      - redisdata:/data
+    networks:
+      - backend
+    healthcheck:
+      test: ["CMD", "valkey-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 5s
+
+  db:
+    image: docker.io/library/postgres:18
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-paperless}
+      POSTGRES_USER: ${POSTGRES_USER:-paperless}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    volumes:
+      - pgdata:/var/lib/postgresql
+    networks:
+      - backend
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-paperless} -d ${POSTGRES_DB:-paperless}"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+
+  app:
+    build:
+      context: ./branding
+      dockerfile: Dockerfile
+    image: docsort/paperless-ngx:3.6.2
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+      broker:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${PAPERLESS_HOST_PORT:-8000}:8000"
+    volumes:
+      - paperless_data:/usr/src/paperless/data
+      - paperless_media:/usr/src/paperless/media
+      - ./export:/usr/src/paperless/export
+      - ./consume:/usr/src/paperless/consume
+      - ./branding/logo:/usr/src/paperless/media/logo:ro
+    environment:
+      PAPERLESS_REDIS: redis://broker:6379
+      PAPERLESS_DBHOST: db
+      PAPERLESS_DBENGINE: postgresql
+      PAPERLESS_DBNAME: ${POSTGRES_DB:-paperless}
+      PAPERLESS_DBUSER: ${POSTGRES_USER:-paperless}
+      PAPERLESS_DBPASS: ${POSTGRES_PASSWORD}
+      PAPERLESS_SECRET_KEY: ${PAPERLESS_SECRET_KEY:?Set PAPERLESS_SECRET_KEY in .env}
+      PAPERLESS_TIME_ZONE: ${TZ:-Europe/Moscow}
+      PAPERLESS_URL: ${PAPERLESS_PUBLIC_URL:-http://localhost:8000}
+      # Движок документов ограничивает Host-заголовки при заданном PAPERLESS_URL;
+      # разрешаем внутреннее имя сервиса, чтобы классификатор обращался к http://app:8000.
+      PAPERLESS_ALLOWED_HOSTS: "${PAPERLESS_ALLOWED_HOSTS:-app}"
+      PAPERLESS_ADMIN_USER: ${PAPERLESS_ADMIN_USER:-admin}
+      PAPERLESS_ADMIN_PASSWORD: ${PAPERLESS_ADMIN_PASSWORD:?Set PAPERLESS_ADMIN_PASSWORD in .env}
+      PAPERLESS_ADMIN_MAIL: ${PAPERLESS_ADMIN_MAIL:-admin@example.com}
+      # Tesseract accepts a +-joined list; kaz/rus are not in the base image, so they are installed at startup.
+      PAPERLESS_OCR_LANGUAGE: "${PAPERLESS_OCR_LANGUAGE:-rus+eng+kaz}"
+      PAPERLESS_OCR_LANGUAGES: "${PAPERLESS_OCR_LANGUAGES:-rus kaz}"
+      # Брендирование интерфейса.
+      PAPERLESS_APP_TITLE: "${PAPERLESS_APP_TITLE:-ДокСорт}"
+      PAPERLESS_APP_LOGO: "${PAPERLESS_APP_LOGO:-/logo/logo.png}"
+      # Вход в веб-интерфейс без логина: браузер автоматически получает сессию
+      # администратора. Обычная форма входа отключена.
+      PAPERLESS_AUTO_LOGIN_USERNAME: "${PAPERLESS_AUTO_LOGIN_USERNAME:-admin}"
+      PAPERLESS_DISABLE_REGULAR_LOGIN: "${PAPERLESS_DISABLE_REGULAR_LOGIN:-true}"
+      # Не проверять обновления и не тянуть release notes со старыми ссылками.
+      PAPERLESS_ENABLE_UPDATE_CHECK: "false"
+    networks:
+      - backend
+
+  classifier:
+    build:
+      context: ./branding/ai
+      dockerfile: Dockerfile
+    image: docsort/classifier:4.11.0
+    restart: unless-stopped
+    depends_on:
+      app:
+        condition: service_healthy
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - paperless_ai_data:/app/data
+    environment:
+      TZ: ${TZ:-Europe/Moscow}
+      PAPERLESS_AI_PORT: "3000"
+      # First administrator and full setup from environment (no interactive setup wizard).
+      PAPERLESS_AI_ADMIN_USERNAME: ${PAPERLESS_AI_ADMIN_USERNAME:?Set PAPERLESS_AI_ADMIN_USERNAME in .env}
+      PAPERLESS_AI_ADMIN_PASSWORD: ${PAPERLESS_AI_ADMIN_PASSWORD:?Set PAPERLESS_AI_ADMIN_PASSWORD in .env}
+      PAPERLESS_AI_ARCHIVE: paperless
+      PAPERLESS_API_URL: http://app:8000
+      PAPERLESS_PUBLIC_URL: ${PAPERLESS_PUBLIC_URL:-http://localhost:8000}
+      PAPERLESS_API_TOKEN: ${PAPERLESS_API_TOKEN:?Set PAPERLESS_API_TOKEN in .env}
+      # Local Ollama on the host (Windows/Linux native instance, not a container).
+      AI_PROVIDER: ollama
+      OLLAMA_API_URL: ${OLLAMA_API_URL:-http://host.docker.internal:11434}
+      OLLAMA_MODEL: ${OLLAMA_MODEL:-qwen2.5:3b}
+      OLLAMA_NUM_CTX: "${OLLAMA_NUM_CTX:-8192}"
+      OLLAMA_KEEP_ALIVE: ${OLLAMA_KEEP_ALIVE:-10m}
+      OLLAMA_THINK: off
+      OLLAMA_UNLOAD_WHEN_IDLE: "no"
+      AI_TEMPERATURE: "0"
+      RESPONSE_TOKENS: "${AI_RESPONSE_TOKENS:-400}"
+      AI_TIMEOUT_SECONDS: "${AI_TIMEOUT_SECONDS:-300}"
+      # Every minute check for new documents.
+      SCAN_INTERVAL: "${SCAN_INTERVAL:-*/1 * * * *}"
+      DISABLE_AUTOMATIC_PROCESSING: "no"
+      PROCESS_PREDEFINED_DOCUMENTS: "no"
+      ADD_AI_PROCESSED_TAG: "no"
+      REMOVE_TRIGGER_TAGS: "no"
+      RAG_ENABLED: "no"
+      USE_EXISTING_DATA: "no"
+      OVERWRITE_CORRESPONDENT: "no"
+      SHARE_CREATED_OBJECTS: "no"
+      # Only document_type is written back; tags/correspondents/title/date are left untouched.
+      ACTIVATE_TAGGING: "no"
+      ACTIVATE_CORRESPONDENTS: "no"
+      ACTIVATE_DOCUMENT_TYPE: "yes"
+      ACTIVATE_TITLE: "no"
+      ACTIVATE_CUSTOM_FIELDS: "no"
+      ACTIVATE_DOCUMENT_DATE: "no"
+      ACTIVATE_CALENDAR: "no"
+      # The model may only select from existing document types; no new types are created.
+      RESTRICT_TO_EXISTING_TAGS: "yes"
+      RESTRICT_TO_EXISTING_CORRESPONDENTS: "yes"
+      RESTRICT_TO_EXISTING_DOCUMENT_TYPES: "yes"
+      SYSTEM_PROMPT: "${SYSTEM_PROMPT}"
+    networks:
+      - backend
+
+networks:
+  backend:
+    driver: bridge
+
+volumes:
+  pgdata:
+  redisdata:
+  paperless_data:
+  paperless_media:
+  paperless_ai_data:

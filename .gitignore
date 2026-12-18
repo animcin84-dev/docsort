@@ -1,0 +1,15 @@
+# Secrets
+.env
+
+# Local runtime output
+.logs/
+consume/*
+!consume/.gitkeep
+export/*
+!export/.gitkeep
+
+# Shallow source clones used only as documentation/reference
+repos/
+
+# Generated test fixtures
+test-data/
